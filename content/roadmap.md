@@ -4,8 +4,7 @@ description: "Track the evolution of eco from first commit to stable release."
 statuses:
   v0.1.0: released
   v0.2.0: released
-  v0.2.1: current
-  v0.3.0: planned
+  v0.3.0: current
   v0.4.0: planned
   v1.0.0: planned
   v1.1.0: planned
@@ -49,16 +48,35 @@ Runtime
 - [x] Garbage collector performance, lower pause times and concurrent collection work.
 - [x] Runtime modelling and testing with TLA+ to help verify threaded GC algorithms.
 
-## v0.2.1: Gap Fill
+## v0.3.0: Elm Platform coverage completion and Optimizations
 
 The remaining Elm standard libraries under elm-explorations/.
 
-- [ ] Support for elm-explorations/webgl and elm-explorations/linear-algebra.
-- [ ] Support for elm-explorations/test.
-- [ ] Support for elm-explorations/benchmark.
-- [ ] Support for elm-explorations/markdown.
+- [x] Support for elm-explorations/webgl and elm-explorations/linear-algebra.
+- [x] Support for elm-explorations/test. New eco-test runner support very large test suites.
+- [x] Support for elm-explorations/benchmark.
+- [x] Support for elm-explorations/markdown.
 
-## v0.3.0: Optimize and Threads
+New data structures in eco/system.
+
+- [x] Hashing that works over all Elm values, HashedDict and HashedSet
+- [x] SeqDict and SeqSet from Lamdera added with hashing.
+- [x] Kv and Interned for optimized content based lookups.
+
+Optimizations.
+
+- [x] Typed values over ports and flags. Ports can write directly into eco heap for zero copy transfers.
+- [x] Zero boxed primitives on heap. No more Int, Float or Char boxed heap values at all.
+- [x] Optimized constructors: single-field wrapper types erased, Maybe stored without a box, and known-constructor case folding. 
+Self-compile allocations down ~25%.
+- [x] String speed ups cached hashes, SIMD search, rope search done in place.
+- [x] New span dialect for faster String, Bytes, List and Array
+- [x] Most kernel calls removed, replaced with MLIR templates and intrinsics. Optimizations flow through kernels.
+- [x] Faster compiles with reduced memory.
+- [ ] JIT and `eco run` avoiding up-front cost of ahead of time compilation.
+- [ ] Incremental compilation.
+
+## v0.4.0: Optimize and Threads
 
 First true multi-threaded Elm.
 
@@ -66,11 +84,8 @@ First true multi-threaded Elm.
 
 Advanced optimizations, and production-grade output quality.
 
-- [ ] Incremental compilation.
-- [ ] Kernel calls removed, replaced with MLIR templates and intrinsics.
 - [ ] Escape analysis as borrow inference.
 - [ ] Functional but in-place opportunistic mutation.
-- [ ] What optimisations can MLIR yield ? Loop fusion, vectorization ?
 
 ## v1.0.0: Stable
 
