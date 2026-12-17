@@ -48,7 +48,7 @@ Runtime
 - [x] Garbage collector performance, lower pause times and concurrent collection work.
 - [x] Runtime modelling and testing with TLA+ to help verify threaded GC algorithms.
 
-## v0.3.0: Elm Platform coverage completion and Optimizations
+## v0.3.0: Platform Coverage, Compiler and Optimizations
 
 The remaining Elm standard libraries under elm-explorations/.
 
@@ -63,7 +63,13 @@ New data structures in eco/system.
 - [x] SeqDict and SeqSet from Lamdera added with hashing.
 - [x] Kv and Interned for optimized content based lookups.
 
-Optimizations.
+Compiler optimizations.
+
+- [x] Separate dev and optimized modes. Faster builds in dev mode.
+- [ ] JIT and `eco run` avoiding up-front cost of ahead of time compilation.
+- [ ] Incremental compilation.
+
+Runtime optimizations.
 
 - [x] Typed values over ports and flags. Ports can write directly into eco heap for zero copy transfers.
 - [x] Zero boxed primitives on heap. No more Int, Float or Char boxed heap values at all.
@@ -73,8 +79,8 @@ Self-compile allocations down ~25%.
 - [x] New span dialect for faster String, Bytes, List and Array
 - [x] Most kernel calls removed, replaced with MLIR templates and intrinsics. Optimizations flow through kernels.
 - [x] Faster compiles with reduced memory.
-- [ ] JIT and `eco run` avoiding up-front cost of ahead of time compilation.
-- [ ] Incremental compilation.
+
+
 
 ## v0.4.0: Optimize and Threads
 
