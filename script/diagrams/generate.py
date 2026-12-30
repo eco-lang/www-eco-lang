@@ -102,7 +102,7 @@ def render(name, title, width, nodes, edges, out):
 N = Node
 D = {}
 
-D["overview-pipeline"] = ("How Eco turns Elm source into a native program", 760, [
+D["overview-pipeline"] = ("How eco turns Elm source into a native program", 760, [
     N("src", 380, 30, "Elm source", "ext"),
     N("c", 380, 125, "compiler\nwritten in Elm", "accent"),
     N("js", 640, 125, "web output", "ext"),
@@ -121,24 +121,26 @@ D["overview-pipeline"] = ("How Eco turns Elm source into a native program", 760,
     ("l", "exe"),
 ])
 
-D["compiler-pipeline"] = ("The parts of the Eco compiler and what passes between them", 760, [
+D["compiler-pipeline"] = ("The parts of the eco compiler and what passes between them", 760, [
     N("src", 380, 30, "Elm modules", "ext"),
     N("fe", 380, 120, "front end", "accent"),
     N("lo", 380, 230, "local optimization", "accent"),
     N("link", 220, 350, "link\nin the build driver"),
     N("js", 560, 350, "JavaScript output", "accent"),
-    N("mono", 220, 480, "monomorphization,\nwith lambda-set specialization\ninside its demand list", "accent"),
-    N("go", 220, 610, "global optimization", "accent"),
-    N("mlir", 220, 720, "MLIR generation", "accent"),
-    N("be", 220, 820, "C++ backend", "ext"),
+    N("mono", 220, 480, "monomorphization,\nwith lambda-set specialization", "accent"),
+    N("rep", 220, 590, "constructor representation", "accent"),
+    N("go", 220, 690, "global optimization", "accent"),
+    N("mlir", 220, 800, "MLIR generation", "accent"),
+    N("be", 220, 900, "native or JVM backend", "ext"),
 ], [
     ("src", "fe"),
     ("fe", "lo", "canonical module,\ntyped on the typed path"),
     ("lo", "link", "typed graph\nper module, cached", {"side": "center"}),
     ("lo", "js", "erased graph\nper module, cached", {"side": "center"}),
     ("link", "mono", "one typed program"),
-    ("mono", "go", "closed graph of\nspecializations"),
-    ("go", "mlir", "graph with call kinds,\nstaging and layouts"),
+    ("mono", "rep", "closed graph of\nspecializations"),
+    ("rep", "go", "a stored form for\nevery type"),
+    ("go", "mlir", "graph with a call kind\non every call"),
     ("mlir", "be", "eco-dialect bytecode"),
 ])
 
@@ -148,74 +150,82 @@ D["backend-pipeline"] = ("The path of one module through the backend", 720, [
     N("p", 300, 250, "lowering passes", "accent"),
     N("n", 300, 365, "native drivers", "accent"),
     N("x", 160, 490, "executable, library\nor Node addon", "ext"),
-    N("j", 480, 490, "JIT for tests\nand tools", "ext"),
+    N("j", 480, 490, "eco run", "ext"),
+    N("jvm", 580, 135, "JVM backend", "accent"),
+    N("jar", 580, 250, "jar file", "ext"),
 ], [
     ("f", "d", "eco-dialect bytecode\nin a temporary file"),
     ("d", "p", "verified module"),
     ("p", "n", "LLVM dialect, whole-program\nfacts stamped as attributes"),
     ("n", "x", "objects per partition,\nthen link", {"side": "center"}),
-    ("n", "j", "code in memory", {"side": "center"}),
+    ("n", "j", "one function at a time,\nin memory", {"side": "center"}),
+    ("d", "jvm", "the same\ndialect", {"side": "center"}),
+    ("jvm", "jar", "class files"),
 ])
 
 D["build-driver-pipeline"] = ("How the build driver runs a build", 760, [
     N("cli", 380, 35, "command line\nor JSON request", "ext"),
-    N("lock", 380, 155, "lock project, find root,\nread settings", "accent"),
+    N("lock", 380, 155, "find root, choose mode,\nread settings", "accent"),
     N("det", 380, 275, "project details:\nsolve, verify, build packages", "accent"),
     N("build", 380, 395, "crawl imports,\ncompile in parallel", "accent"),
     N("js", 170, 525, "Elm JavaScript\ngenerator", "accent"),
     N("gen", 590, 525, "whole-program steps", "accent"),
-    N("out", 590, 640, "MLIR file or\nin-process native link", "ext"),
+    N("out", 590, 640, "MLIR file, native link,\njar or running program", "ext"),
 ], [
     ("cli", "lock", "flags"),
     ("lock", "det", "settings and hash"),
     ("det", "build", "module states"),
     ("build", "js", "untyped graphs\n(JavaScript, HTML)", {"side": "center"}),
-    ("build", "gen", "typed graphs\n(MLIR, native)", {"side": "center"}),
+    ("build", "gen", "typed graphs\n(all other outputs)", {"side": "center"}),
     ("gen", "out", "MLIR bytecode"),
 ])
 
-D["global-optimization-steps"] = ("The steps around global optimization, in order", 720, [
-    N("tp", 300, 30, "linked typed program,\nidentity numbers assigned", "ext"),
-    N("af", 300, 130, "alias forwarding", "accent"),
-    N("ee", 300, 215, "eta-expansion", "accent"),
-    N("mono", 300, 310, "monomorphization\nand lambda sets", "ext"),
-    N("inl", 300, 410, "inline and simplify", "accent"),
-    N("pr", 300, 495, "prune", "accent"),
-    N("wr", 300, 580, "wrap callables", "accent"),
-    N("rg", 300, 665, "regroup closure types", "accent"),
-    N("st", 300, 750, "stamp single-callee calls", "accent"),
-    N("an", 300, 835, "annotate every call", "accent"),
-    N("gen", 300, 925, "MLIR generation", "ext"),
+D["global-optimization-steps"] = ("The steps of global optimization, in order", 720, [
+    N("mono", 300, 30, "monomorphization\nand lambda sets", "ext"),
+    N("rep", 300, 118, "choose stored forms", "accent"),
+    N("hm", 300, 206, "settle lambda homes", "accent"),
+    N("inl", 300, 294, "inline and simplify", "accent"),
+    N("kc", 300, 382, "fold known constructors", "accent"),
+    N("pr", 300, 470, "prune", "accent"),
+    N("wr", 300, 558, "wrap callables", "accent"),
+    N("rg", 300, 646, "regroup closure types", "accent"),
+    N("st", 300, 734, "stamp single-callee calls", "accent"),
+    N("an", 300, 822, "annotate every call", "accent"),
+    N("mh", 300, 910, "merge hashes,\nhoist constant data", "accent"),
+    N("gen", 300, 998, "MLIR generation", "ext"),
 ], [
-    ("tp", "af"),
-    ("af", "ee", "references retargeted"),
-    ("ee", "mono", "definitions at declared arity"),
-    ("mono", "inl", "specializations with\nlambda-set members"),
-    ("inl", "pr", "rewritten bodies"),
+    ("mono", "rep", "specializations with\nlambda-set members"),
+    ("rep", "hm", "a form for every type"),
+    ("hm", "inl", "one owner per lambda"),
+    ("inl", "kc", "rewritten bodies"),
+    ("kc", "pr"),
     ("pr", "wr", "reachable specializations"),
     ("wr", "rg", "every function value a closure"),
     ("rg", "st", "closure types as emitted"),
     ("st", "an", "stamps"),
-    ("an", "gen", "a call record on every call"),
+    ("an", "mh", "a call record on every call"),
+    ("mh", "gen"),
 ])
 
 D["mlir-generation-flow"] = ("How MLIR generation walks the specialized graph", 760, [
     N("g", 300, 35, "specialized graph\nwith call and closure facts", "ext"),
     N("c", 300, 150, "context", "accent"),
-    N("n", 300, 255, "each specialization\nin id order", "accent"),
-    N("t", 600, 380, "closure bodies, main,\nkernel declarations,\ntype table", "accent"),
-    N("e", 300, 500, "bytecode encoder with\nappend-only tables", "accent"),
-    N("b", 300, 610, "C++ backend", "ext"),
+    N("n", 300, 260, "the specializations\nof each output unit", "accent"),
+    N("t", 600, 385, "closure bodies,\nkernel declarations,\ntype descriptions", "accent"),
+    N("e", 300, 505, "one bytecode fragment\nper unit, with its own tables", "accent"),
+    N("l", 600, 505, "link unit:\nmain and start-up", "accent"),
+    N("b", 300, 630, "bundle of fragments\nfor the backend", "ext"),
 ], [
     ("g", "c", "tables built once"),
     ("c", "n"),
     ("n", "t", "queued closure bodies,\nkernels called", {"side": "center"}),
     ("n", "e", "one function,\nper-function\nstate cleared", {"side": "left"}),
     ("t", "e"),
-    ("e", "b", "bytecode file"),
+    ("e", "b"),
+    ("l", "b"),
 ])
 
-D["runtime-threads"] = ("Threads in a running Eco program and what passes between them", 800, [
+D["runtime-threads"] = ("Threads in a running eco program and what passes between them", 800, [
     N("h", 120, 60, "host thread,\nwhen embedded", "ext"),
     N("q", 400, 60, "ready queues"),
     N("w", 680, 60, "service threads:\ntimers, HTTP,\nprocess waits"),
@@ -223,7 +233,7 @@ D["runtime-threads"] = ("Threads in a running Eco program and what passes betwee
     N("hp", 400, 390, "Elm heap", "accent"),
     N("g", 120, 390, "collector\nhelper threads"),
 ], [
-    ("h", "q", "port messages as\nserialized JSON", {"side": "center", "dy": -24}),
+    ("h", "q", "port messages as\ntyped values", {"side": "center", "dy": -24}),
     ("w", "q", "plain data:\nresults and tokens", {"side": "center", "dy": -24}),
     ("q", "e", "drained by\nthe scheduler", {"side": "left"}),
     ("e", "w", "plain requests", {"side": "center"}),
@@ -237,7 +247,7 @@ D["bootstrap-chain"] = ("The bootstrap chain from the stock Elm compiler to one 
     N("s2", 300, 235, "eco-boot.js\n(eco compiles itself to JS)", "accent"),
     N("s3", 300, 345, "eco-boot-2.js", "accent"),
     N("s4", 600, 345, "eco-boot-3.js\nmust equal eco-boot-2.js", "ext"),
-    N("s5", 300, 460, "compiler as MLIR\n(lighter engine, fits in V8)", "accent"),
+    N("s5", 300, 460, "compiler as MLIR\n(no lambda sets, fits in V8)", "accent"),
     N("s6", 300, 570, "native compiler", "accent"),
     N("s7", 300, 680, "native compiler, rebuilt\nby the native compiler", "accent"),
     N("s8", 600, 680, "rebuilt again:\nmust be identical", "ext"),
@@ -294,8 +304,8 @@ def arrow(x1, y1, x2, y2, dash=False):
 def value_word():
     # 64-bit word, LSB on the right as in a register diagram.
     fields = [  # (name, hi, lo, kind, note)
-        ("padding", 63, 53, "ext", "always 0"),
-        ("ctor index", 52, 43, "normal", "nullary ctor"),
+        ("other uses", 63, 53, "ext", "0 in most words"),
+        ("ctor index", 52, 43, "normal", "constructor"),
         ("pointer", 42, 3, "accent", "40-bit field"),
         ("ptr?", 2, 2, "normal", ""),
         ("const", 1, 0, "normal", ""),
@@ -303,7 +313,7 @@ def value_word():
     x0, scale, y = 20, 11, 50
     body = [text(x0, 24, "One Elm value outside a function body: a 64-bit word", "h", "start")]
     x = x0
-    widths = {"padding": 11, "ctor index": 10, "pointer": 40, "ptr?": 1, "const": 2}
+    widths = {"other uses": 11, "ctor index": 10, "pointer": 40, "ptr?": 1, "const": 2}
     minw = {"ptr?": 44, "const": 50}
     for name, hi, lo, kind, note in fields:
         w = max(widths[name] * scale, minw.get(name, 0))
@@ -318,13 +328,14 @@ def value_word():
     body.append(text(x0, y + 110, "(8-byte aligned, so the low 3 bits are already 0). No base register, no shift.", "n", "start"))
     body.append(text(x0, y + 136, "ptr? = 1: a constant held in the word itself, never traced by the collector:", "n", "start"))
     rows = [("0x4", "False"), ("0x5", "True"),
-            ("0x6", "Empty: shared by (), [], Nothing, \"\" and {}"),
+            ("0x6", "Empty: shared by (), [], \"\", {}, empty Bytes and most Nothings"),
+            ("0x1FF8000000000006", "Nothing, where Empty could be the content of a Just"),
             ("0x7 | index << 43", "any other constructor with no fields")]
     for i, (k, v) in enumerate(rows):
         yy = y + 160 + i * 20
         body.append(text(x0 + 16, yy, k, "m", "start"))
         body.append(text(x0 + 170, yy, v, "n", "start"))
-    return svg_doc("Layout of the 64-bit Elm value word", int(total + 20), int(y + 160 + 4 * 20 + 10), body)
+    return svg_doc("Layout of the 64-bit Elm value word", int(total + 20), int(y + 160 + 5 * 20 + 10), body)
 
 
 def cons_cell():

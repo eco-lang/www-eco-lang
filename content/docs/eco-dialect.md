@@ -1,12 +1,12 @@
 ---
 title: "The eco dialect"
-description: "The eco dialect is the set of typed MLIR operations in which eco's Elm-written compiler hands a program to its C++ backend, and its verifier is the check made on that hand-over."
+description: "The eco dialect is the set of typed MLIR operations in which eco's Elm-written compiler hands a program to its backends, and its verifier is the check made on that hand-over."
 section: "The backend"
 sectionOrder: 3
 order: 2
 ---
 
-eco is written in two languages: the compiler in Elm, the backend and runtime in C++. No type system spans the gap between them. The eco dialect is the contract that does: a set of typed operations in which the compiler describes the program, and a verifier the backend runs every time it reads one. The compiler describes values; only the backend decides how they sit in memory.
+eco is written in two languages: the compiler in Elm, the backend and runtime in C++. No type system spans the gap between them. The eco dialect is the contract that does: a set of typed operations in which the compiler describes the program, and a verifier that checks the description when a program is loaded whole. The compiler describes values; only a backend decides how they sit in memory. That is why two quite different backends, one for native code and one for the JVM, can read the same program.
 
 > **Background**
 >
@@ -34,7 +34,7 @@ scale k shape =
             Rect (k * w) (k * h)
 ```
 
-Compiled with `eco make --text-mlir`, its body comes out as follows (trimmed: the `_operand_types` attributes and the function wrapper are removed):
+Compiled with `eco make --optimize --text-mlir`, its body comes out as follows (trimmed: the `_operand_types` attributes and the function wrapper are removed):
 
 ```mlir
 ^bb0(%k: f64, %shape: !eco.value):
@@ -65,34 +65,38 @@ Nothing in the listing says how big a `Rect` is or how a Float is stored. Those 
 
 ## The compiler describes values, the backend decides memory
 
-The dialect keeps the program's functional structure until the backend chooses a memory layout. Data types, closures and pattern matches stay as operations instead of becoming loads, stores and branches. We think layout belongs with the collector, which has to read every object, so the backend, the part that knows the collector, decides each layout. Raw allocation operations exist in the dialect, but only the lowering creates them. The compiler never writes one, so it never describes memory, only values.
+The dialect keeps the program's functional structure until a backend chooses a memory layout. Data types, closures and pattern matches stay as operations instead of becoming loads, stores and branches. We think layout belongs with the collector, which has to read every object, so the backend decides it. Raw allocation operations exist in the dialect, but only the lowering creates them.
 
-The verifier follows from the same split. Whatever it proves, the lowering may assume; whatever it does not prove, the lowering takes on trust. Because it runs on every operation each time a module is read, it is kept to checks that look at one operation, or at most at one symbol found through MLIR's cached symbol table. A check that needs the whole module belongs in a pass.
+The verifier follows from the same split. Whatever it proves, a lowering may assume. Because it looks at every operation of a large program, it is kept to checks that look at one operation, or at most at one symbol found through MLIR's cached symbol table. A check that needs the whole module belongs in a pass.
 
 ## Types
 
-There are three kinds of type.
+There are four kinds of type.
 
 - **The boxed value**, `!eco.value`, is one machine word: either the address of a heap object or an embedded constant, told apart by a bit. True, False, the empty list and every constructor with no fields are embedded constants. [Value representation](/docs/value-representation) describes the encoding.
-- **Primitives** are plain MLIR types: Int is `i64`, Float `f64`, Char `i16`, and Bool a single bit, `i1`. The single-bit Bool exists only in the intermediate code. In heap fields, in closures and at call boundaries a Bool is always boxed, as one of its two constants.
-- **Six aggregate types** hold a small group of values outside the heap: a pair, a triple, a record, a custom-type value, a list cell and a closure environment. They lower to LLVM struct values held in registers, never to heap pointers.
+- **Primitives** are plain MLIR types: Int is `i64`, Float `f64`, Char `i32` (a Unicode code point), and Bool a single bit, `i1`. The single-bit Bool exists only in the intermediate code. In heap fields, in closures and at call boundaries a Bool is always boxed, as one of its two constants.
+- **Six aggregate types** hold a small group of values outside the heap: a pair, a triple, a record, a custom-type value, a list cell and a closure environment. In native code they lower to LLVM struct values held in registers, never to heap pointers.
+- **A cursor**, `!eco.span.cursor`, is a position in a run of elements inside one heap object, such as the bytes of a buffer, together with the end of the run. It is what [span fusion](/docs/span-fusion) loops over.
 
-None of these types carries a heap layout. A constructor's tag is an attribute of the operation that builds the value, as `tag = 1` is above, not part of a type. That lets one aggregate type describe a value whether it ends up in registers or in a heap object.
+None of these types carries a heap layout. A constructor's tag is an attribute of the operation that builds the value, as `tag = 1` is above, not part of a type.
 
 ## Operations
 
-There are about 140 operations, and they group by what they describe.
+There are about two hundred operations at the time of writing, and they group by what they describe.
 
 | Group | What it holds | Why it has this shape |
 |-------|---------------|------------------------|
-| Control | Value-producing case, its yield, join points and jumps to them, return, crash | Elm's case is an expression, and a value-producing case lowers directly to structured if and switch |
+| Control | Value-producing case, its yield, return, crash | Elm's case is an expression, and a value-producing case lowers directly to structured if and switch |
 | Heap objects | One construction and one projection per runtime layout (list cell, pair, triple, record, custom type), tag reads, embedded constants, boxing and unboxing, globals | Each one commits to a single runtime layout |
 | Closures and calls | Partial applications, groups of mutually recursive closures, extending a partial application, direct and indirect calls | A call states whether its target is a named function or a closure, and how many arguments remain, so the lowering works out neither |
 | Arithmetic | About 75 operations on Int, Float, Char and Bool | Elm defines results the machine does not, such as integer division by zero giving 0, so each operation names the Elm meaning |
-| Typed intrinsics | String operations, list append and map, array operations, structural equality, comparisons returning an `Order` | Each replaces a call to a generic kernel function with one the lowering can specialise by type |
+| Tagged words | Putting a constructor's number into a pointer's spare bits, reading it and removing it | Some small constructors have no object of their own ([Constructor representation](/docs/constructor-representation)) |
+| Typed library operations | Operations on strings, lists and arrays, structural equality, comparisons returning an `Order` | Each replaces a call to a generic kernel function with one the lowering can specialise by type |
+| Templates | Map, fold, filter and their relatives over arrays, strings and lists | The loop and the callback stay visible to the compiler, which a C++ loop calling back through a closure would hide |
+| Spans | Placing a cursor, checking it, loading, storing, stepping | Byte codecs and loops over strings and arrays share one vocabulary, and one analysis that keeps them safe under the collector |
 | Aggregates | Building aggregates, moving values between aggregate and heap form, building a closure | The compiler keeps short-lived values out of the heap and says where they must be boxed |
 
-Join points exist because a value-producing case cannot jump out of one of its branches. Tail recursion is written as a jump to a join point, labelled code the function can jump back to with new arguments, and that becomes a loop.
+A value-producing case cannot jump out of one of its branches, so a function that calls itself in tail position cannot be a jump inside one. The compiler writes it as a structured loop instead, with MLIR's own `scf.while`, and each branch of the case yields the arguments for the next turn.
 
 ## What the verifier checks
 
@@ -100,9 +104,10 @@ The verifier guarantees a short list of facts, each visible on one operation and
 
 - **Each field's kind matches its operand's type.** Constructions carry one small number per field: 0 for boxed, 1 for Int, 2 for Float, 3 for Char. The verifier works the kind out from each operand's type and requires the attribute to equal it.
 - **No single-bit Bool goes into a heap or closure slot.** The collector reads every kind-0 slot as a boxed word, and a bare 0 or 1 is not one.
-- **A case is well formed**: one tag per alternative, a scrutinee whose type fits the case kind, and every alternative a single block ending in a yield of the right types.
-- **Objects fit the header**: at most 2040 fields for a custom type, 2047 for a record, 2047 parameters for a closure. The verifier reads these limits from the runtime's own heap header definitions, so the two cannot disagree.
-- **A constructor with no fields is never built as a heap object.** It is always an embedded constant.
+- **A case is well formed**: one tag per alternative, a matched value whose type fits the case kind, and every alternative a single block ending in a yield of the right types.
+- **Objects fit the header.** The verifier reads the size limits from the runtime's own heap header definitions, so the two cannot disagree.
+- **A direct call matches the function it names**, operand by operand and result by result.
+- **A constructor with no fields is never built as a heap object.**
 - **Calls and closures agree with themselves**, for example an indirect call's remaining arity equals the number of arguments it passes.
 - **Every referenced symbol exists.**
 
@@ -112,7 +117,7 @@ Here is the field-kind check, from the verifier (trimmed):
 static uint8_t fieldKind(Type t) {
   if (t.isInteger(64)) return 1;
   if (t.isF64()) return 2;
-  if (t.isInteger(16)) return 3;
+  if (eco::isEcoCharType(t)) return 3;
   return 0;
 }
 ...
@@ -129,51 +134,50 @@ static uint8_t fieldKind(Type t) {
   }
 ```
 
-The type decides the kind and the attribute is only compared with it. The lowering never reads `slot_kinds`: it derives every layout from operand types, so the attribute is a cross-check on the compiler, never a second source of truth. It stays because it is the only check in a production build that the compiler's idea of a layout agrees with the values it passes.
+The lowering never reads `slot_kinds`. It derives every layout from operand types, so the attribute is a cross-check on the compiler, never a second source of truth.
 
-Each rule has a reason. The kinds are a list of small integers rather than one packed word because the compiler is written in Elm, whose Int is exact only up to 2^53. Two bits per field are needed, not one: a single "unboxed" bit assumes every unboxed field is an Int, and corrupts Floats and Chars when they are boxed again. Old packed-bitmap attributes are rejected rather than ignored, because MLIR would otherwise carry them along as unknown attributes and a stale cached module would go wrong silently.
+The kinds are a list of small integers rather than one packed word because the compiler can run as JavaScript, where an Int is exact only up to 2^53. Two bits per field are needed, not one: a single "unboxed" bit assumes every unboxed field is an Int, and corrupts Floats and Chars when they are boxed again. The pairs, triples and list cells, being small, do carry a packed mask, and the verifier compares that with the operand types as well, because the lowering copies it into the object's header.
 
-The yield rule is strict because a value-producing case lowers to structured control flow, which has no way to leave a branch early. A return inside a branch would have nowhere to go.
+The types at a direct call must be equal, not convertible. A missing box or unbox is a bug in the compiler, and here it is reported at the call. Left to LLVM, it would surface as "Calling a function with a bad signature!", with nothing to say where the call came from.
 
-The size limits come from the header. A custom-type object records the kinds of 24 fields in its header and a record those of 32; either can add up to 63 extra words of kinds, a bound set by a 6-bit header field and by keeping objects below the large-object threshold. That gives 2040 fields. A record could reach 2048 but is capped at 2047, because a record's constructor is also a function taking one argument per field, and a closure's arity field has 11 bits. With the cap, every constructor can be used as a function value.
+The size limits come from the header. A custom-type object records the kinds of 24 fields in its header, and can add up to 63 extra words of kinds, 32 to a word. That gives a custom type at most 2040 fields. A record, with 32 in its header, could reach 2048 but is capped at 2047, because its constructor is also a function taking one argument per field, and a closure can take at most 2047. With the cap, every constructor can be used as a function value.
 
 A constructor with no fields has one representation because of equality. The equality fast path answers "not equal" as soon as two words differ and either is an embedded constant, so a heap copy of `Nothing` would compare unequal to `Nothing`.
 
 ## What the verifier leaves to the compiler
 
-Three facts the lowering relies on have no verifier behind them.
+Some facts the lowering relies on have no complete check behind them.
 
-A direct call's arguments are not compared with the callee's signature. That check would need a module-wide symbol lookup per call, and such lookups dominate lowering time. A mismatch surfaces in LLVM instead. One bounded case is checked: when the arguments added to a closure can be traced, through a short chain of operations, back to the closure's creation, the verifier compares them with the function's parameters, and gives up silently otherwise. It exists because LLVM's own message for that mismatch, "Calling a function with a bad signature!", says nothing about where it came from.
+Arguments supplied to a closure are checked when the verifier can walk back, through earlier partial applications, to the operation that created the closure. When the closure came from a parameter, a field or a call, the verifier says nothing. It never guesses, so it never reports a false error, and the compiler is responsible for the rest.
 
-The masks that mark which fields of a pair or triple are unboxed, and the kind of a list cell's head, are read by the lowering directly. Only the compiler's own tests check them.
+Whether a call marked as safe to merge is really pure cannot be seen on one operation either, so the compiler's own tests have to check it.
 
-The remaining arity on indirect calls and the case kinds are checked only for consistency with the operation itself. Whether they match what the program means is the compiler's job.
-
-The verifier always runs when a module is read; the production compiler skips it between passes, since compile time shapes the whole backend.
+`eco make` verifies the program once, when the backend loads it, and skips verification between passes, since compile time shapes the whole backend. [`eco run`](/docs/eco-run) does not verify by default: it reads the program in [fragments](/docs/glossary#fragment), and a fragment names functions it does not define. A malformed program, which would mean a bug in the compiler, fails later there and with a less helpful message.
 
 ## Effects and folds
 
-Purity in the dialect is narrow on purpose. Two permissions are easy to confuse here. An operation that may be *deleted* when its result is unused need not be one that may be *merged* with an identical operation. Most constructions, projections and arithmetic operations are marked pure, and the fixed-size constructions are pure even though they allocate, so MLIR may delete one whose result is unused. But merging two identical constructions would be wrong. Two objects that each hold a NaN are separate, and the equality fast path compares identity first, so merging them changes the answer of `==`. The pipeline therefore does not run MLIR's common subexpression elimination; that, not the purity mark, keeps allocations apart. Variable-size allocations such as list append carry no traits at all, so MLIR neither merges nor deletes them.
+Two permissions are easy to confuse here. An operation that may be *deleted* when its result is unused need not be one that may be *merged* with an identical operation. Most constructions, projections and arithmetic operations are marked pure, and the fixed-size constructions are pure even though they allocate, so MLIR may delete one whose result is unused. But merging two identical constructions can change the answer of `==` ([Lowering passes](/docs/lowering-passes) shows how). The pipeline therefore does not run MLIR's common subexpression elimination; that, not the purity mark, keeps allocations apart. List and string append and the templates carry no traits at all, so MLIR neither merges nor deletes them.
 
 A call declares its memory effects explicitly. A direct call may carry a marker, `eco.cse_safe`, that lets it be merged or deleted, but never moved ahead of the condition that guards it. The pass that prepares for garbage collection strips the marker, so no later pass can act on it.
 
-Folds rely on immutability. A projection from a construction earlier in the same function folds to the operand that was stored, and a tag read folds to the constant tag. eco heap objects are written once, so the field read back is always the one written. Reads such as string length and structural equality are marked pure for the same reason.
+Folds rely on immutability. A projection from a construction earlier in the same function folds to the operand that was stored, and a tag read folds to the constant tag. eco heap objects are written once, so the field read back is always the one written.
 
-There are no root operands. No operation lists the boxed values live across it; LLVM finds the collector's roots from liveness, as [the backend](/docs/backend) explains. Roots could not be computed in the lowering anyway: by then boxed values have become plain integers, and liveness cannot tell pointers from numbers.
+No operation lists the boxed values live across it. LLVM finds the collector's roots itself, as [the backend](/docs/backend) explains.
 
-## Aggregates and the byte-sequence dialect
+## Aggregates
 
-The compiler emits pairs, triples and custom-type values as aggregates by default and boxes them where a value escapes; the dialect supplies only the mechanism. LLVM promotes the aggregates to registers before statepoints are placed, because statepoint rewriting cannot handle a struct holding a heap pointer across a call.
+With `--optimize`, the compiler writes a pair, triple or custom-type value as an aggregate where it can and boxes it where it escapes. A pair of Ints built this way has the type `!eco.tuple2<i64, i64>`, which says that it is not a heap object. [MLIR generation](/docs/mlir-generation) follows such a pair through a whole program.
 
-Fused encoding and decoding of byte sequences uses a separate dialect, `bf`, described in [Bytes fusion](/docs/bytes-fusion). Keeping it apart lets byte fusion be switched on and off without touching the eco operations.
+The dialect supplies only the mechanism. Which values stay out of the heap is the compiler's decision. Development builds do not use aggregates, and neither do builds for the JVM.
 
-> **Designs we didn't use.** Checking every call against its callee's full signature in the verifier would catch type mismatches early, but the module-wide lookups it needs dominate lowering time, so only the bounded closure check remains.
+> **Designs we didn't use.** Byte codecs and span loops could have a dialect of their own, which would keep this one small. We keep them here because their lowering has to know which eco operations may collect, so a separate dialect would need a second verifier and a second safety analysis that always agreed with the first.
 
 ## Further reading
 
 - [The backend](/docs/backend) — what happens to the module after it is verified.
 - [Lowering passes](/docs/lowering-passes) — how these operations become LLVM code.
+- [The JVM backend](/docs/jvm-backend) — the dialect's second reader.
 - [MLIR generation](/docs/mlir-generation) — how the compiler produces these operations.
 - [Value representation](/docs/value-representation) — the encoding behind `!eco.value`.
 - The full design document: [The eco dialect theory](https://github.com/eco-lang/eco-compiler/blob/master/design_docs/theory/backend/eco-dialect.md)
-- Source: [`runtime/src/codegen`](https://github.com/eco-lang/eco-compiler/tree/master/runtime/src/codegen)
+- Source: [`runtime/src/codegen/dialect`](https://github.com/eco-lang/eco-compiler/tree/master/runtime/src/codegen/dialect)

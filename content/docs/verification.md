@@ -25,6 +25,7 @@ The useful question about a test is what it can see and what it cannot. This tab
 | Checkers over the compiler's intermediate forms | A broken intermediate form, at the phase that broke it | Anything about the running program |
 | Whole programs with expected output | Wrong output, crashes, collector bugs under real code | Contract violations that happen to give the right output; rare thread schedules |
 | Agreement between back ends and bootstrap stages | Divergence between two compilers or two back ends; nondeterminism | Bugs that every stage shares identically |
+| Agreement between a build that reuses earlier work and a clean one | Stale results; output that depends on the order of work | Bugs a clean build has too; kinds of edit nobody listed |
 | Hand-written MLIR fixtures | A wrong lowering of one operation; inputs no Elm program can produce | Whether the compiler ever emits that MLIR |
 | Property tests on random heaps | Values lost, moved or corrupted by a collection | Races between threads |
 | ThreadSanitizer, GenMC and the formal models | Data races, wrong memory orders, protocol races at small sizes | Bugs outside the modelled code; code too large for the checker |
@@ -33,7 +34,7 @@ Most of these tests are compiled by the compiler they check, so a bug present in
 
 ## Checkers that walk the compiler's output
 
-The compiler is written in Elm, and its tests are too. A shared corpus of small Elm programs, built as syntax trees rather than source text, is compiled through the same list of whole-program steps that `eco make` runs. Then one checker per rule walks the form a phase produced: the canonical syntax tree, the typed graph, the monomorphic graph, the globally optimised graph, or the Elm data structure the compiler builds just before printing MLIR. A checker never runs the program. It asks a question that must hold for every program, such as whether any SSA name is defined twice.
+The compiler is written in Elm, and its tests are too. A shared corpus of small Elm programs, built as syntax trees rather than source text, is compiled through the same list of whole-program steps that an optimised `eco make` runs. Then one checker per rule walks the form a phase produced: the canonical syntax tree, the typed graph, the monomorphic graph, the globally optimised graph, or the Elm data structure the compiler builds just before printing MLIR. A checker never runs the program. It asks a question that must hold for every program, such as whether any SSA name is defined twice.
 
 ```elm
 expectSsaUniqueness : Src.Module -> Expectation
@@ -46,9 +47,11 @@ expectSsaUniqueness srcModule =
             violationsToExpectation (checkSsaUniqueness mlirModule)
 ```
 
-From the compiler's test suite, the check that no generated function redefines a visible name. The check takes one program and knows nothing about the corpus, so registering a new case module extends every checker at once, and a program written to test one rule is checked against all of them. A program that fails to compile fails the check; it does not count as a pass with nothing to inspect.
+From the compiler's test suite, the check that no generated function redefines a visible name. The check knows nothing about the corpus, so a program written to test one rule is checked against all of them. A program that fails to compile fails the check; it does not count as a pass with nothing to inspect.
 
-The rule that makes this suite worth running is that it compiles exactly as production does. A harness that assembled its own pipeline could pick a different specialization engine or skip a pass, and would then vouch for code no user runs. A small script fails the test run if the test harness calls any compiler pass directly instead of going through the shared steps. The suite runs on the JavaScript build of the compiler, so it needs only Elm and Node and can run before any native toolchain exists. Fuzzing varies only the structure of programs: the compiler treats the literal `42` and the literal `7` alike, so random leaf values reach no new code.
+The rule that makes this suite worth running is that it compiles exactly as production does. A harness that assembled its own pipeline could skip a pass, and would then vouch for code no user runs. A small script fails the test run if the harness calls a compiler pass directly. Fuzzing varies only the structure of programs: the compiler treats the literal `42` and the literal `7` alike, so random leaf values reach no new code.
+
+A second, negative corpus holds programs the compiler must reject. Each names the stage that has to reject it and the report it has to give, because a program turned away by the wrong stage for the wrong reason proves little.
 
 ## Whole programs that carry their own answer
 
@@ -88,13 +91,15 @@ main =
 
 A test from the language corpus. The file is the whole test: no C++ names it, and the runners find it by its directory. Because the expected output lives in the source, no reference implementation is needed and the same file runs unchanged on every back end. Programs that use eco's system library can also state the exit status they must return and text to feed on standard input.
 
-Several runners share this corpus and differ in what a pass proves. The JIT runner checks behaviour. The AOT runner compiles each program to a native executable and must pass what the JIT passes. A JavaScript runner runs the system-library programs under Node, because that library promises the same Elm interface on both back ends. A stress runner scales programs up with start-up flags for size and duration, so the collector runs for a long time under real code. Conformance scripts point the third-party Autobahn WebSocket and h2spec HTTP/2 suites at an example server built for both back ends; for h2spec the bar is a recorded baseline of passing cases that must not fall, because mature servers fail some strict cases on purpose.
+Several runners share this corpus and differ in what a pass proves. The JIT runner checks behaviour. The AOT runner compiles each program to a native executable, so it also covers the linker and the start-up code. Another runs the programs under [`eco run`](/docs/eco-run), where functions are compiled as they are first called, and one runs them on [the JVM backend](/docs/jvm-backend). A JavaScript runner runs the system-library programs under Node, because that library promises the same Elm interface on both back ends. A stress runner scales programs up with start-up flags for size and duration, so the collector runs for a long time under real code. Conformance scripts point the third-party Autobahn WebSocket and h2spec HTTP/2 suites at an example server.
 
-Every program runs in its own freshly spawned child process, under a watchdog. A crash, a hang or a corrupted heap then fails one test and not the run. The children are spawned, never forked: a fork would copy the harness's live heap and collector threads, and the test could end up exercising a collector configuration no user runs.
+An expected line written by hand can itself be wrong, and the only authority on what Elm does is Elm. The programs that say what Elm does are therefore kept apart from those that test what only eco has, and the stock Elm compiler can run the first kind to check the tests. Where eco differs on purpose, as with 64-bit integers, the program goes into a suite of deliberate differences with eco's answer as the expected one.
+
+Every program runs in its own freshly spawned child process, under a watchdog. A crash, a hang or a corrupted heap then fails one test and not the run.
 
 ## MLIR fixtures for one operation at a time
 
-A fixture is a small hand-written MLIR file fed straight into the back end, with no Elm compiler involved. It names the stage at which the back end stops and the text the output must or must not contain, in the style of LLVM's FileCheck. Here is the heart of one:
+A fixture is a small hand-written MLIR file fed straight into the back end, with no Elm compiler involved. It names the stage at which the back end stops and the text the output must or must not contain, in the style of LLVM's FileCheck. A division has to be run, while the fact that a small tuple allocates nothing shows only in the lowered code. Here is the heart of one:
 
 ```mlir
     %d = eco.int.div %min_int, %neg1 : i64
@@ -117,11 +122,9 @@ A fixture is a small hand-written MLIR file fed straight into the back end, with
 // CHECK-NEXT: [eco.dbg] 0{{$}}
 ```
 
-From the fixture that divides the smallest 64-bit integer by −1 (trimmed: the constants and the marker print are omitted). In LLVM, signed division of `MIN_INT` by −1 is undefined behaviour, and on x86 it traps. The fixture exists because the lowering once guarded only against division by zero. The lesson is in why that went unseen: an older fixture already computed `MIN_INT // -1` and printed garbage, yet it passed. Its expected line was satisfied by an *earlier* output line, because plain `CHECK` lines match anywhere in the output. The new fixture chains its lines with `CHECK-NEXT` and anchors each one at the end of the line, so every result is checked where it is printed. The fix makes eco's integer division total, with wrapping results; [The numbered invariants](/docs/invariants) follows that rule through the code.
+From the fixture that divides the smallest 64-bit integer by −1 (trimmed: the constants and the marker print are omitted). In LLVM, signed division of `MIN_INT` by −1 is undefined behaviour, and on x86 it traps. The fixture also shows how an expected line can fool its author. An older fixture computed `MIN_INT // -1`, printed garbage and passed, because its expected text was satisfied by an *earlier* line of output. Here each line is tied to the one before with `CHECK-NEXT` and anchored at its end, so every result is checked where it is printed. [The numbered invariants](/docs/invariants) follows the rule behind it, that integer division never fails, through the code.
 
 Fixtures reach what no Elm program can. The front end checks a program before it becomes MLIR, so no source can produce a record one field past the heap's limit, a closure with too many arguments, or a malformed operation the dialect's verifier must reject. Each limit has a fixture at the limit that must compile and a twin one past it that must be rejected. The cost is that a fixture says nothing about whether the compiler ever emits its MLIR, so a new lowering gets both a fixture and an Elm program that reaches it from source.
-
-The directive parser is deliberately strict. An unknown `CHECK-` variant is a hard error, because a parser that skipped it would leave a fixture with a misspelled directive green while it asserted nothing.
 
 ## The runtime: random heaps, races and weak memory
 
@@ -129,7 +132,7 @@ Most runtime unit tests are properties, checked with the RapidCheck library: gen
 
 ```cpp
 Testing::TestCase testMinorThenMajorGCSequence("Roots survive minor then major GC sequence", []() {
-    rc::check([](const HeapGraphDesc& graph) {
+    Testing::rcCheck([](const HeapGraphDesc& graph) {
         auto& alloc = initAllocator();
         std::vector<void*> objects = allocateHeapGraph(graph.nodes);
         RC_ASSERT(!objects.empty());
@@ -150,41 +153,66 @@ Testing::TestCase testMinorThenMajorGCSequence("Roots survive minor then major G
 });
 ```
 
-From the allocator's property tests (trimmed: comments removed). Heap layout is a combinatorial space of object kinds, unboxed-field bitmaps and shapes, and hand-written cases cover little of it. The snapshot is the oracle, so no separate model of the heap is needed. The tests run on the same nursery that production uses, and a guard in every test child refuses to run on any other.
+From the allocator's property tests (trimmed: one line of test set-up removed). Heap layout is a combinatorial space of object kinds, unboxed-field bitmaps and shapes, and hand-written cases cover little of it. The snapshot is the oracle, so no separate model of the heap is needed.
 
 Property tests almost never produce a rare thread schedule, so three more tools cover concurrency, each filling a gap in the one before:
 
-- **ThreadSanitizer** compiles the real allocator, with only stack unwinding stubbed out, and drives it with a synthetic program while background markers and helpers run. Some harnesses force one known interleaving using only relaxed atomic flags, so the tool sees no ordering except the runtime's own and the race shows on every run.
+- **ThreadSanitizer** compiles the real allocator, with only stack unwinding stubbed out, and drives it with a synthetic program while background markers and helpers run. Some harnesses force one known interleaving, so that the race shows on every run.
 - **The [formal models](/docs/concurrency-models)** explore every interleaving of each collector protocol at small sizes, but they assume every thread sees writes in one global order.
-- **GenMC** closes that gap. It explores every execution of a small program that the C11 memory model allows, which matters on ARM, where a relaxed atomic can be seen out of order. Its drivers compile the real, unmodified allocator headers.
+- **GenMC** closes that gap for small pieces of code. It explores every execution that the C11 memory model allows of a small program built from the real allocator headers. This matters on ARM, where a relaxed atomic can be seen out of order.
 
-GenMC's results are a useful calibration. Every driver written against the existing code passed: it found no new defect in eco's code, and it confirmed two races that the models and code reading had already found. What it did find were four bugs or gaps in GenMC itself, among them an abort on a `memset` to a constant address and an error report that drops the text of the failed assertion. The drivers work around each one.
+GenMC found no new defect in eco's code, and it confirmed two races that the models and code reading had already found.
 
-Every concurrency defect any tool finds goes into a register and gets a guard that replays it. While the defect is open the guard is an expected failure, and an expected failure that starts passing fails the run, so a defect cannot vanish unnoticed either. Each fix is checked by reverting it and watching the guard fail again.
+Every concurrency defect any tool finds gets a guard that replays it. While the defect is open the guard is an expected failure, and one that starts passing fails the run. Each fix is checked by reverting it and watching the guard fail again.
 
 ## Agreement instead of answers
 
-Some checks need no expected output at all. An equivalence check compiles every whole-program test source with two builds of the compiler from different bootstrap stages, one running as JavaScript and one native, and compares the MLIR byte for byte. Any difference is a bug in one of them. The bootstrap adds two fixed points, one for the JavaScript-hosted compiler and one for the native one, described in [The compiler compiles itself](/docs/bootstrap). Two of the test suites run as gates at the earliest points in that chain where they can, so a back-end regression is reported before the slow native self-compiles start.
+Some checks need no expected output at all. An equivalence check compiles a set of test programs with two builds of the compiler, one running as JavaScript and one native, and compares the MLIR byte for byte. Any difference is a bug in one of them. The bootstrap adds two fixed points, one for the JavaScript-hosted compiler and one for the native one, described in [The compiler compiles itself](/docs/bootstrap).
+
+Reuse between builds is checked the same way. Nobody can write down the bytes a build with a cache should produce, but a clean build defines them. So each check prepares some history of edits, builds, and compares the result with a clean build. It also requires that the cache was used, because a build that reused nothing would pass without showing anything. [Incremental builds](/docs/incremental-builds) explains the rule being checked.
 
 ## Every check must be able to fail
 
-A check that cannot fail is worse than none, because it reports success without evidence. The same rule appears in every layer:
+A check that cannot fail is worse than none, because it reports success without evidence. We hold every layer to the same rule:
 
 - Each formal model and each GenMC driver comes with mutants, deliberately broken variants that must be rejected with a named failure.
+- An unknown `CHECK-` directive in a fixture or a program is an error, because skipping a misspelled one would leave a test that asserts nothing.
 - A replay guard that never reaches its scenario reports "not reached" rather than passing.
-- A compiler checker that turned out to inspect nothing, for example by looking for call names that never occur in real output, is rewritten, and making such a check able to fail tends to expose real compiler bugs.
 - A test that expects a rejection must match the actual error, not just any failure.
+
+Not every test meets the rule. A review of our own tests found some that would pass with the fault they are named after, such as a test that a value survives a collection in which nothing has to survive one. Such a test has to be rewritten, and until then its name claims more than it checks.
 
 ## How much there is
 
-At the time of writing: about 1,345 whole-program tests (about 680 of them in the language corpus, 210 for the system library and 115 stress programs), 449 MLIR fixtures, about 133,000 lines of compiler tests in Elm, eight formal models of the collector and 62 GenMC driver rows. These are counts of files and lines, not of distinct behaviours, and a test program often checks several things at once.
+At the time of writing: about 2,200 whole-program tests (about 690 of them in the language corpus, 300 for the system library, 225 that the compiler must reject and 115 stress programs), about 550 MLIR fixtures, about 177,000 lines of compiler tests in Elm, eight formal models of the collector and 62 GenMC driver rows.
 
-Continuous integration runs the everyday suites and the bootstrap on Linux, macOS and Windows, and the stress and AOT runners on Linux. The model checks, GenMC and the ThreadSanitizer builds take minutes to hours, so we run them by hand when a concurrent protocol changes; a cheap hash check in every build says when that is ([Model-checking the collector](/docs/concurrency-models)).
+## What runs by itself, and what we run by hand
+
+A large suite says little if nobody runs it, so here is what continuous integration does on its own:
+
+| Platform | Runs automatically |
+|---|---|
+| Linux | The compiler's tests, the runtime's tests, the MLIR fixtures, the whole programs through the JIT and as native executables, the stress programs, and the full bootstrap |
+| macOS | The compiler's tests, the runtime's unit tests, the programs that must be rejected, and the bootstrap up to building `eco` |
+| Windows | The compiler's tests, the runtime's unit tests, and the bootstrap up to building `eco` |
+
+A fault that shows only on macOS or Windows is therefore caught there if it breaks a unit test or the compiler's build of itself, and otherwise not.
+
+Several checks run on no platform until one of us asks for them:
+
+- the formal models, GenMC and the ThreadSanitizer builds;
+- most of the checks on reuse between builds, though the Linux bootstrap ends with one edit and rebuild of the compiler;
+- the whole corpus under `eco run`, of which only a short list runs every time;
+- everything for the JVM backend;
+- the comparison of two compilers' MLIR, the corpus under stock Elm, and the WebSocket and HTTP/2 suites.
+
+They stay out because of cost: a deep model check takes hours, and most reuse checks need a native compiler that only the bootstrap builds. The price is that a change can break what they guard while every automatic run stays green, so we keep a table of which kinds of change need which check. For the collector, a cheap hash check in every build also says when code that a formal model describes has changed ([Model-checking the collector](/docs/concurrency-models)).
 
 > **Designs we didn't use.** We did not compare compiler output against golden copies. A correct change to one phase would break every later phase's tests, so the checkers test rules about the output instead.
 
 ## Further reading
 
+- [Running Elm tests](/docs/eco-test) — `eco test`, for the tests of your own projects.
 - [Model-checking the collector](/docs/concurrency-models) — the TLA+ models, their mutants and the canary that ties them to the code.
 - [The numbered invariants](/docs/invariants) — the rules these checks enforce, with one traced from rule to test.
 - [The compiler compiles itself](/docs/bootstrap) — the bootstrap chain and its two fixed-point checks.

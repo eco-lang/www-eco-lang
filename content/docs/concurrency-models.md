@@ -3,7 +3,7 @@ title: "Model-checking the collector"
 description: "How eco checks its concurrent garbage collector with small TLA+ models that a model checker explores exhaustively, deliberately broken mutants that prove each model can fail, and a hash canary that says when the code a model describes has changed."
 section: "Getting it right"
 sectionOrder: 5
-order: 2
+order: 3
 ---
 
 eco's collector marks, copies and tenures objects on background threads while the program runs. Its worst bugs do not crash where the mistake is made: a lost mark bit frees a live object, and the damage shows up much later as a wrong result somewhere else. Ordinary tests rarely hit the schedule behind such a bug, so each concurrent protocol is also written as a small TLA+ model, a model checker tries every interleaving of it on a small heap, and a build step watches the code each model describes and says when the two may have drifted apart.
@@ -68,15 +68,15 @@ A single model of the whole heap and every collector thread would have far too m
 | M3 | Forwarding in a minor collection: claim a young object, copy it, publish the copy's address |
 | M4 | Promotion in chunks, and the mark bitmap at byte and word granularity |
 | M5 | Concurrent tenuring of long-lived young objects, and ageing |
-| M6 | The helper-thread pool: starting, grouping and stopping threads, across fork and exit |
-| M7 | Returning memory to the operating system in the background, and lock order |
+| M6 | The helper-thread pool: starting, grouping and stopping threads and handing them jobs, across fork and exit |
+| M7 | Returning memory to the operating system in the background, committing it ahead of need, and lock order |
 | M8 | The old generation's block lifecycle, for the hazard of an address being reused |
 
 The mutator is a single process in every model, because the runtime allows one mutator per process.
 
 Snapshot marking is the clearest example of what a model claims. The collector marks the old generation while the program runs, with no write barrier. That is safe because Elm values never change once built: everything live during a cycle was either reachable when the cycle started or allocated since. The M1 model states this as a property over sets that exist only in the model, recorded at the start of each cycle, and TLC checks it in every reachable state. A second, symbolic checker, Apalache, goes further and proves it inductive (if it holds before any step, it holds after), but only for heaps of up to five objects. For larger heaps the claim rests on the argument in the collector's design.
 
-Accuracy rules keep a model from passing while the code fails. One model step is one atomic step of the code, so a load and the store that depends on it are two steps, exactly as in `LostBit`. Shared memory is modelled at the unit the hardware shares: mark bits live in bytes that cover eight objects, so a model with one independent bit per object could never see a lost update. And every property has a mutant that must break it.
+Accuracy rules keep a model from passing while the code fails. One model step is one atomic step of the code, so a load and the store that depends on it are two steps, exactly as in `LostBit`. Shared memory is modelled at the unit the hardware shares: mark bits live in bytes that cover eight objects, and a model with one independent bit per object could never see a lost update. (M1 does keep one mark per object, and leaves lost updates to M4.) And every property has a mutant that must break it.
 
 ## Holding a model to the code
 
@@ -84,7 +84,7 @@ A model is only worth what its link to the code is worth. Each model has a mappi
 
 **Weak memory.** TLC assumes every thread sees all writes in one global order, but the code uses relaxed and acquire-release atomics, which allow more behaviours. GenMC, a model checker for C and C++, runs small drivers built from the real allocator headers under the C11 memory model, each with mutants that weaken one memory order ([How we know it works](/docs/verification) has more on it).
 
-**Traces from real runs.** A model can pass while describing a different program, for instance if a loop in the model cannot stop where the code's loop can. Special builds of the allocator log events from every thread, and TLC is asked whether some behaviour of the model matches the whole log. A rejected log is a finding: real logs once showed that a loop in the snapshot model could not stop where the code's could.
+**Traces from real runs.** A model can pass while describing a different program, for instance if a loop in the model cannot stop where the code's loop can. Special builds of the allocator log events from every thread, and TLC is asked whether some behaviour of the model matches the whole log. A rejected log is a finding: real logs once showed that a loop in the snapshot model could not stop where the code's could, and others showed background jobs starting at a point the model had no step for.
 
 **The canary.** A model that passes says nothing once the code it describes has changed, so a hash check, taking about a second, runs in every build. A manifest pins the code each model covers, and each pin names the models that must be reread if its hash changes:
 
@@ -98,11 +98,11 @@ A model is only worth what its link to the code is worth. Each model has a mappi
 
 From the head of the canary manifest. The mark routine above is one such region, pinned for M1, M4 and a GenMC driver. Pins are narrow on purpose. Hashing a whole allocator file of several thousand lines would fire on every edit and teach people to accept changes without looking, while a census pin still catches a new atomic or lock added anywhere in a covered file. The checker also checks coverage: every region marker in the source must be pinned, and every allocator file with a concurrency line must have a census pin.
 
-Accepting a changed hash is a separate, audited step. The update command refuses until the audit log of every model the pin names quotes the new hash's first twelve hex digits. The verdict, even "no model change needed", is written down before the code is accepted. By default a firing canary prints a warning banner and the build continues; a build setting turns it into a build failure.
+Accepting a changed hash is a separate, audited step. The update command refuses until the audit log of every model the pin names quotes the new hash's first twelve hex digits. The verdict, even "no model change needed", is written down before the code is accepted. By default a firing canary prints a warning banner and the build continues; a build setting turns it into a build failure. Continuous integration does not notice the warning, so somebody has to read it. A quiet canary has a narrow meaning too: the pinned text is unchanged since its last audit. It runs no model.
 
 ## What the models found
 
-Every defect found by any tool, from code reading to a TLC counterexample or a ThreadSanitizer report, goes into one defect register, with a guard that replays it. At the time of writing the register holds 39 entries. Ten were classed as unsound, meaning a live object freed, lost or corrupted; three of those turned out to be ordinary serial bugs found while doing the concurrency work. Every entry is now fixed except one won't-fix: races that need a second mutator in the same process, which the runtime now refuses to start outside test harnesses. Three stories give the flavour.
+Every defect found by any tool, from code reading to a TLC counterexample or a ThreadSanitizer report, goes into one defect register, with a guard that replays it. At the time of writing the register holds 39 entries. Ten were classed as unsound, meaning a live object freed, lost or corrupted; three of those turned out to be ordinary serial bugs found while doing the concurrency work. Every entry is fixed except one won't-fix: races that need a second mutator in the same process, which the runtime refuses to start outside test harnesses. Three stories give the flavour.
 
 - **Address reuse after a full collection.** A full collection freed a large young object, and a new object was later allocated at the same address. The next minor collection checked membership by address alone, took the new object for the old one, and left its pointers unhealed, so a live object ended up pointing into a recycled part of the nursery. The fix stamps each entry with the collection that recorded it. The tenuring model reproduces the bug three ways, and the pre-fix behaviour is kept as mutants.
 - **A sweep that finished in the wrong place.** The lazy sweep could complete on a second code path that skipped the check for "a parallel minor collection is running", and so shrink the old generation while other threads were still promoting into it. We found it by reading the code while writing the promotion model; TLC then produced a 25-state counterexample.
@@ -110,9 +110,9 @@ Every defect found by any tool, from code reading to a TLC counterexample or a T
 
 ## The numbers
 
-At the time of writing: 8 collector models with 374 registered checks, of which 180 must fail by violating a named property (mostly mutants), 79 are in the slow "deep" tier and 18 are run by Apalache; and a canary manifest of 237 pins. The quick tier of a model is meant to finish in about two minutes so developers run it while working. None of the model checks run in continuous integration: the deep runs take hours, and we run them by hand when a model or its code changes, with the canary in every build saying when that is.
+At the time of writing: 8 collector models with 374 registered checks, of which 180 must fail by violating a named property (mostly mutants), 79 are in the slow "deep" tier and 18 are run by Apalache; and a canary manifest of about 245 pins. The quick tier of a model is meant to finish in about two minutes so developers run it while working. None of the model checks run in continuous integration: the deep runs take hours, and we run them by hand when a model or its code changes, with the canary in every build saying when that is.
 
-The models are evidence about the design and its mapping to the code, not a proof of the C++. They check small heaps, the one inductive proof stops at five objects, and anything a mapping abstracts is argued in the mapping rather than checked. Collector policy (when to collect, how fast to mark) is measured, not modelled.
+The models are evidence about the design and its mapping to the code, not a proof of the C++. They check small heaps, the one inductive proof stops at five objects, and anything a mapping abstracts is argued in the mapping rather than checked. Collector policy (when to collect, how fast to mark) is measured, not modelled. The models cover the collector only: the threads that compile and replace code under [`eco run`](/docs/eco-run) have race tests but no model.
 
 > **Designs we didn't use.** We considered one large model of the whole collector, but it has far too many states to explore. Small models, each of one protocol and checked against the code it describes, are what TLC can finish.
 
